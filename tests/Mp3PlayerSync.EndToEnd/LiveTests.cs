@@ -128,7 +128,9 @@ public sealed partial class LiveTests
         // The app clicks exportify's "Get started" by itself (SIGNIN-1). If it never gets to Spotify, the app is broken.
         await Wait.UntilAsync(() => SpotifyPage(app), "Spotify's sign-in page in the window", TimeSpan.FromMinutes(2), app, cancellationToken);
 
-        var presses = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var pressed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // How long Spotify's page has to move on after a press, before the check gives up on it
+        var movesOnWithin = TimeSpan.FromSeconds(30) * Wait.Scale;
         var sinceLastPress = Stopwatch.StartNew();
         var limit = TimeSpan.FromMinutes(4) * Wait.Scale;
         var elapsed = Stopwatch.StartNew();
@@ -162,11 +164,17 @@ public sealed partial class LiveTests
                 }
                 else if (sinceLastPress.Elapsed >= TimeSpan.FromSeconds(3) && TryRead(() => NextStep(page.Document, credentials)) is { } step)
                 {
-                    if (presses.TryGetValue(step.Name, out var count) && count >= 3)
-                        throw Inconclusive(credentials, $"Spotify's page didn't move on after the check pressed '{step.Name}' three times. The page showed: {Snippet(text)}");
-                    presses[step.Name] = count + 1;
-                    TryAct(step.Act);
-                    sinceLastPress.Restart();
+                    // Each button is pressed once. Pressing it again after Spotify has turned an attempt down would
+                    // only make it trust the account less.
+                    if (pressed.Add(step.Name))
+                    {
+                        TryAct(step.Act);
+                        sinceLastPress.Restart();
+                    }
+                    else if (sinceLastPress.Elapsed >= movesOnWithin)
+                    {
+                        throw Inconclusive(credentials, $"Spotify's page didn't move on within {movesOnWithin.TotalSeconds:0} seconds after the check pressed '{step.Name}'. The page showed: {Snippet(text)}");
+                    }
                 }
                 else if (sinceLastPress.Elapsed >= TimeSpan.FromSeconds(30) && CodePrompt().IsMatch(text))
                 {
