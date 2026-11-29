@@ -17,6 +17,8 @@ namespace Mp3PlayerSync.E2EHost;
 /// <item><c>MP3PLAYERSYNC_TEST_DRIVES</c> (optional): drives to list instead of the real ones (see <see cref="TestDrives"/>).</item>
 /// <item><c>MP3PLAYERSYNC_TEST_RECORD_TRACKS</c> (optional): a file to write the songs the app looks for to, as the app
 /// read them from the export (see <see cref="TrackRecorder"/>).</item>
+/// <item><c>MP3PLAYERSYNC_TEST_SPOTIFY_SESSION</c> (optional): a signed-in Spotify session to give the app's WebView2
+/// (see <see cref="SpotifySession"/>).</item>
 /// </list>
 /// Links the app would open outside itself are written to <c>OpenedExternally.txt</c> in the data folder instead.
 /// While <c>HoldFinding.txt</c> exists in the data folder, looking for songs in the background pauses (see <see cref="FakeTrackFinder"/>).
@@ -31,6 +33,7 @@ public static class Program
         var fakeAudio = Required("MP3PLAYERSYNC_TEST_FAKE_AUDIO");
         var testDrives = TestDrives.FromEnvironment();
         var recorder = TrackRecorder.FromEnvironment();
+        var spotifySession = SpotifySession.TakeFromEnvironment();
         var mockExportify = Optional("MP3PLAYERSYNC_EXPORTIFY_URL");
         var mockSpotifyAccounts = Optional("MP3PLAYERSYNC_SPOTIFY_ACCOUNTS_URL");
         // Half the mock would send the app between the mock and the real sites.
@@ -52,6 +55,7 @@ public static class Program
                 window.AppWindow.Move(new Windows.Graphics.PointInt32(-32000, -32000));
                 window.AppWindow.Show(activateWindow: false);
                 WindowCapture.Serve(window, dataDirectory);
+                if (spotifySession is not null) SpotifySession.Give(window, spotifySession);
             },
             // Launching again never brings the window to the front: it stays off-screen and inactive.
             BringBackWindow = _ => { },

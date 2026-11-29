@@ -28,6 +28,20 @@ public sealed record HostLaunch(string DataDirectory, Uri? ExportifyUrl, Uri? Sp
     /// <summary>The test host to run.</summary>
     public string AppPath { get; init; } = Locations.AppPath;
 
+    // A field rather than a property, so that the record's ToString never prints it
+    private string? spotifySession;
+
+    /// <summary>
+    /// This launch with a signed-in Spotify session for the app's WebView2: the value of Spotify's <c>sp_dc</c> cookie
+    /// (see SpotifySession in the test host).
+    /// </summary>
+    public HostLaunch WithSpotifySession(string session)
+    {
+        var launch = this with { };
+        launch.spotifySession = session;
+        return launch;
+    }
+
     /// <summary>Starts the test host, without waiting for anything.</summary>
     public Process StartProcess()
     {
@@ -44,5 +58,6 @@ public sealed record HostLaunch(string DataDirectory, Uri? ExportifyUrl, Uri? Sp
         ["MP3PLAYERSYNC_TEST_FAKE_AUDIO"] = FakeAudio,
         ["MP3PLAYERSYNC_TEST_DRIVES"] = TestDrives ?? "",
         ["MP3PLAYERSYNC_TEST_RECORD_TRACKS"] = RecordTracksTo ?? "",
+        ["MP3PLAYERSYNC_TEST_SPOTIFY_SESSION"] = spotifySession ?? "",
     };
 }
