@@ -22,7 +22,8 @@ namespace Mp3PlayerSync.EndToEnd;
 /// <c>SPOTIFY_TEST_PASSWORD</c>. Without them, the check goes as far as Spotify's sign-in page and stops there, which is
 /// a dry run, and reports itself as inconclusive.</para>
 /// <para>The outcome depends on where things stop. While the page is on Spotify's sign-in pages, anything that stops
-/// the sign-in is inconclusive: a captcha, a login code, a rejected password, or a page the check can't find its way
+/// the sign-in is inconclusive: a captcha, a login code, a rejected password, Spotify turning the attempt down with its
+/// general error, or a page the check can't find its way
 /// around. A site that is down is inconclusive too. Once Spotify has sent the page back to exportify.net, anything
 /// missing means the app no longer works with exportify.net, so it's a failure. So is the app never getting to
 /// Spotify's sign-in at all.</para>
@@ -152,6 +153,8 @@ public sealed partial class LiveTests
                     throw Inconclusive(credentials, $"Spotify didn't accept the email address and password. The page showed: {Snippet(text)}");
                 if (Blocked().IsMatch(text))
                     throw Inconclusive(credentials, $"Spotify has blocked the sign-in. Check the test account's mailbox. The page showed: {Snippet(text)}");
+                if (Refused().IsMatch(text))
+                    throw Inconclusive(credentials, $"Spotify turned the sign-in down with its general error, \"Oops! Something went wrong\". Its protection against automated sign-ins can do that, for example to an attempt from a datacenter's address. The page showed: {Snippet(text)}");
 
                 if (credentials is null)
                 {
@@ -449,6 +452,10 @@ public sealed partial class LiveTests
 
     [GeneratedRegex(@"temporarily (blocked|locked)|account (has been )?(locked|disabled|suspended)|too many (attempts|requests)", RegexOptions.IgnoreCase)]
     private static partial Regex Blocked();
+
+    // Spotify's general error on its sign-in page, which says nothing about why
+    [GeneratedRegex(@"oops!? something went wrong", RegexOptions.IgnoreCase)]
+    private static partial Regex Refused();
 
     [GeneratedRegex(@"[0-9]-digit code|enter (the|your) code|code (we|was) sent", RegexOptions.IgnoreCase)]
     private static partial Regex CodePrompt();
