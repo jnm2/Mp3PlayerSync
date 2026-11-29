@@ -128,13 +128,6 @@ public sealed partial class LiveTests
         // The app clicks exportify's "Get started" by itself (SIGNIN-1). If it never gets to Spotify, the app is broken.
         await Wait.UntilAsync(() => SpotifyPage(app), "Spotify's sign-in page in the window", TimeSpan.FromMinutes(2), app, cancellationToken);
 
-        if (credentials is null)
-        {
-            await Wait.UntilAsync(() => SpotifyPage(app) is { } page ? UsernameField(page.Document) : null,
-                "the email field on Spotify's sign-in page", TimeSpan.FromMinutes(1), app, cancellationToken);
-            throw Inconclusive(null, "This was a dry run. SPOTIFY_TEST_USERNAME and SPOTIFY_TEST_PASSWORD aren't set, so the check stopped at Spotify's sign-in page once it found the email field.");
-        }
-
         var presses = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var sinceLastPress = Stopwatch.StartNew();
         var limit = TimeSpan.FromMinutes(4) * Wait.Scale;
@@ -160,7 +153,14 @@ public sealed partial class LiveTests
                 if (Blocked().IsMatch(text))
                     throw Inconclusive(credentials, $"Spotify has blocked the sign-in. Check the test account's mailbox. The page showed: {Snippet(text)}");
 
-                if (sinceLastPress.Elapsed >= TimeSpan.FromSeconds(3) && TryRead(() => NextStep(page.Document, credentials)) is { } step)
+                if (credentials is null)
+                {
+                    // A dry run goes through the same checks of the page as a sign-in, so it shows that they don't
+                    // mistake Spotify's ordinary sign-in page for a captcha or an error.
+                    if (TryRead(() => UsernameField(page.Document)) is not null)
+                        throw Inconclusive(null, $"This was a dry run. SPOTIFY_TEST_USERNAME and SPOTIFY_TEST_PASSWORD aren't set, so the check stopped at Spotify's sign-in page once it found the email field. The page showed: {Snippet(text)}");
+                }
+                else if (sinceLastPress.Elapsed >= TimeSpan.FromSeconds(3) && TryRead(() => NextStep(page.Document, credentials)) is { } step)
                 {
                     if (presses.TryGetValue(step.Name, out var count) && count >= 3)
                         throw Inconclusive(credentials, $"Spotify's page didn't move on after the check pressed '{step.Name}' three times. The page showed: {Snippet(text)}");
