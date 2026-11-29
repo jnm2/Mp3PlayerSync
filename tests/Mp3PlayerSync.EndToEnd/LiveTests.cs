@@ -13,19 +13,21 @@ using Shouldly;
 namespace Mp3PlayerSync.EndToEnd;
 
 /// <summary>
-/// The weekly live check (TEST-4, run by .github\workflows\live-check.yml). It signs in to the Spotify test account
-/// through the app on the real exportify.net, and confirms that the playlist list and an export still carry every piece
-/// of metadata the app needs, as the app's own code reads them. It doesn't check which songs the account has.
+/// The weekly live check (TEST-4, run by .github\workflows\live-check.yml). It signs in through the app on the real
+/// exportify.net with the Spotify test account's signed-in session, and confirms that the playlist list and an export
+/// still carry every piece of metadata the app needs, as the app's own code reads them. It doesn't check which songs the
+/// account has.
 /// </summary>
 /// <remarks>
-/// <para>The account's email address and password come from <c>SPOTIFY_TEST_USERNAME</c> and
-/// <c>SPOTIFY_TEST_PASSWORD</c>. Without them, the check goes as far as Spotify's sign-in page and stops there, which is
-/// a dry run, and reports itself as inconclusive.</para>
-/// <para>The outcome depends on where things stop. While the page is on Spotify's sign-in pages, anything that stops
-/// the sign-in is inconclusive: a captcha, a login code, a rejected password, or a page the check can't find its way
-/// around. A site that is down is inconclusive too. Once Spotify has sent the page back to exportify.net, anything
-/// missing means the app no longer works with exportify.net, so it's a failure. So is the app never getting to
-/// Spotify's sign-in at all.</para>
+/// <para>The session is the value of Spotify's sp_dc cookie, from <c>SPOTIFY_TEST_SESSION_COOKIE</c>, which the test
+/// host gives the app's WebView2. Spotify then skips its own sign-in page, and the app still goes through exportify's
+/// sign-in and Spotify's authorize and consent pages. Without the session, the check goes as far as Spotify's sign-in
+/// page and stops there, which is a dry run, and reports itself as inconclusive.</para>
+/// <para>The outcome depends on where things stop. While the page is on Spotify's pages, anything that stops the
+/// sign-in is inconclusive: Spotify's sign-in page (the session has expired), a captcha, a blocked account, or a page
+/// the check can't find its way around. A site that is down is inconclusive too. Once Spotify has sent the page back to
+/// exportify.net, anything missing means the app no longer works with exportify.net, so it's a failure. So is the app
+/// getting neither to Spotify nor back to the library.</para>
 /// </remarks>
 [Category(TestCategories.Live)]
 [Explicit]
@@ -58,17 +60,18 @@ public sealed partial class LiveTests
     [Timeout(20 * 60_000)]
     public async Task Exportify_still_gives_the_app_the_metadata_it_needs(CancellationToken cancellationToken)
     {
-        var credentials = Credentials.TakeFromEnvironment();
-        await CheckIsUpAsync(ExportifyHome, "exportify.net", credentials, cancellationToken);
-        await CheckIsUpAsync(SpotifyAccounts, "Spotify's sign-in", credentials, cancellationToken);
+        var session = Session.TakeFromEnvironment();
+        await CheckIsUpAsync(ExportifyHome, "exportify.net", session, cancellationToken);
+        await CheckIsUpAsync(SpotifyAccounts, "Spotify's sign-in", session, cancellationToken);
 
         // No removable drive can be assumed, so the player is a folder, as if chosen with "Other folder" last time.
         // Nothing is ever synced to it.
         const string playerName = "Live check player";
         Run.WriteSettings(new { Player = new { FolderPath = Run.CreateFolder(playerName) } });
         var tracksFile = Path.Combine(Run.DataDirectory, "Tracks.jsonl");
+        var launch = new HostLaunch(Run.DataDirectory, null, null) { RecordTracksTo = tracksFile };
         await using var app = await AppUnderTest.StartAsync(
-            Run.Automation, new HostLaunch(Run.DataDirectory, null, null) { RecordTracksTo = tracksFile }, cancellationToken);
+            Run.Automation, session is null ? launch : launch.WithSpotifySession(session.Cookie), cancellationToken);
 
         var players = await Wait.UntilAsync(() => app.FindById("PlayerGridView"), "the MP3 player page", showing: app, cancellationToken: cancellationToken);
         var player = await Wait.UntilAsync(
@@ -76,7 +79,7 @@ public sealed partial class LiveTests
             $"the '{playerName}' player", showing: app, cancellationToken: cancellationToken);
         player.Patterns.Invoke.Pattern.Invoke();
 
-        await SignInAsync(app, credentials, cancellationToken);
+        await SignInAsync(app, session, cancellationToken);
 
         // From here on, Spotify has sent the page back to exportify.net, so anything missing is a failure.
         await CheckLibraryAndExportAsync(app, tracksFile, cancellationToken);
@@ -120,16 +123,20 @@ public sealed partial class LiveTests
     }
 
     /// <summary>
-    /// Signs in on Spotify's pages in the app's window, as a person would, until the library shows. Only reached once
-    /// the app has got to Spotify's sign-in by itself.
+    /// Goes through Spotify's pages in the app's window until the library shows. With the test account's session,
+    /// Spotify either sends the page straight back to exportify, or first asks the account to agree to exportify's
+    /// access, which the check does once. Spotify's sign-in page means the session isn't accepted.
     /// </summary>
-    private async Task SignInAsync(AppUnderTest app, Credentials? credentials, CancellationToken cancellationToken)
+    private async Task SignInAsync(AppUnderTest app, Session? session, CancellationToken cancellationToken)
     {
-        // The app clicks exportify's "Get started" by itself (SIGNIN-1). If it never gets to Spotify, the app is broken.
-        await Wait.UntilAsync(() => SpotifyPage(app), "Spotify's sign-in page in the window", TimeSpan.FromMinutes(2), app, cancellationToken);
+        // The app clicks exportify's "Get started" by itself (SIGNIN-1). If it never gets to Spotify, or straight back
+        // from it to the library, the app is broken.
+        await Wait.UntilAsync(() => IsShowingLibrary(app) || TryRead(() => SpotifyPage(app)) is not null,
+            "Spotify's pages or the library", TimeSpan.FromMinutes(2), app, cancellationToken);
 
-        var presses = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var sinceLastPress = Stopwatch.StartNew();
+        // How long Spotify's page has to move on after the check agrees, before the check gives up on it
+        var movesOnWithin = TimeSpan.FromSeconds(30) * Wait.Scale;
+        Stopwatch? sinceAgreeing = null;
         var limit = TimeSpan.FromMinutes(4) * Wait.Scale;
         var elapsed = Stopwatch.StartNew();
         string? lastSpotifyText = null;
@@ -139,7 +146,7 @@ public sealed partial class LiveTests
             if (elapsed.Elapsed > limit)
             {
                 if (page is not null)
-                    throw Inconclusive(credentials, $"The sign-in was still on Spotify's pages after {limit.TotalMinutes:0} minutes. The page showed: {Snippet(lastSpotifyText)}");
+                    throw Inconclusive(session, $"The sign-in was still on Spotify's pages after {limit.TotalMinutes:0} minutes. The page showed: {Snippet(lastSpotifyText)}");
                 throw new TimeoutException($"Spotify sent the page back, but the library didn't show within {limit.TotalMinutes:0} minutes. The window showed: {app.TryReadAllText()}");
             }
 
@@ -147,30 +154,30 @@ public sealed partial class LiveTests
             {
                 lastSpotifyText = text;
                 if (TryRead(() => HumanCheck(page, text)) is { } humanCheck)
-                    throw Inconclusive(credentials, $"Spotify asked for a captcha ({humanCheck}). The page showed: {Snippet(text)}");
-                if (WrongPassword().IsMatch(text))
-                    throw Inconclusive(credentials, $"Spotify didn't accept the email address and password. The page showed: {Snippet(text)}");
+                    throw Inconclusive(session, $"Spotify asked for a captcha ({humanCheck}). The page showed: {Snippet(text)}");
                 if (Blocked().IsMatch(text))
-                    throw Inconclusive(credentials, $"Spotify has blocked the sign-in. Check the test account's mailbox. The page showed: {Snippet(text)}");
+                    throw Inconclusive(session, $"Spotify has blocked the test account. Check its mailbox. The page showed: {Snippet(text)}");
 
-                if (credentials is null)
+                if (TryRead(() => SignInField(page.Document)) is not null)
                 {
-                    // A dry run goes through the same checks of the page as a sign-in, so it shows that they don't
-                    // mistake Spotify's ordinary sign-in page for a captcha or an error.
-                    if (TryRead(() => UsernameField(page.Document)) is not null)
-                        throw Inconclusive(null, $"This was a dry run. SPOTIFY_TEST_USERNAME and SPOTIFY_TEST_PASSWORD aren't set, so the check stopped at Spotify's sign-in page once it found the email field. The page showed: {Snippet(text)}");
+                    throw Inconclusive(session, session is null
+                        ? $"This was a dry run. {Session.Variable} isn't set, so the check stopped at Spotify's sign-in page. The page showed: {Snippet(text)}"
+                        : $"Spotify asked the test account to sign in, so it no longer accepts the session in the {Session.Variable} secret: it has expired or was signed out. Renew the secret with a new sp_dc cookie. The page showed: {Snippet(text)}");
                 }
-                else if (sinceLastPress.Elapsed >= TimeSpan.FromSeconds(3) && TryRead(() => NextStep(page.Document, credentials)) is { } step)
+
+                // Exportify asks for the account's consent until it has agreed once. The check agrees only once: pressing
+                // again after Spotify has turned an attempt down would only make it trust the account less.
+                if (TryRead(() => AgreeButtonOf(page.Document)) is { } agree)
                 {
-                    if (presses.TryGetValue(step.Name, out var count) && count >= 3)
-                        throw Inconclusive(credentials, $"Spotify's page didn't move on after the check pressed '{step.Name}' three times. The page showed: {Snippet(text)}");
-                    presses[step.Name] = count + 1;
-                    TryAct(step.Act);
-                    sinceLastPress.Restart();
-                }
-                else if (sinceLastPress.Elapsed >= TimeSpan.FromSeconds(30) && CodePrompt().IsMatch(text))
-                {
-                    throw Inconclusive(credentials, $"Spotify asked for a login code and offered no way to use the password. Check the test account's mailbox. The page showed: {Snippet(text)}");
+                    if (sinceAgreeing is null)
+                    {
+                        TryAct(() => agree.Patterns.Invoke.Pattern.Invoke());
+                        sinceAgreeing = Stopwatch.StartNew();
+                    }
+                    else if (sinceAgreeing.Elapsed >= movesOnWithin)
+                    {
+                        throw Inconclusive(session, $"Spotify's page didn't move on within {movesOnWithin.TotalSeconds:0} seconds after the check pressed '{NameOf(agree)}'. The page showed: {Snippet(text)}");
+                    }
                 }
             }
 
@@ -178,36 +185,16 @@ public sealed partial class LiveTests
         }
     }
 
-    /// <summary>What to do next on Spotify's page, if the check knows: agree, choose the password, or fill in and go on.</summary>
-    private static SignInStep? NextStep(AutomationElement page, Credentials credentials)
-    {
-        var buttons = page.FindAllDescendants(c => c.ByControlType(ControlType.Button).Or(c.ByControlType(ControlType.Hyperlink)))
-            .Where(b => b.Properties.IsEnabled.ValueOrDefault && b.Patterns.Invoke.IsSupported)
-            .ToList();
-        AutomationElement? Button(Regex name) => buttons.FirstOrDefault(b => name.IsMatch(NameOf(b)));
+    private static AutomationElement? AgreeButtonOf(AutomationElement page) =>
+        page.FindAllDescendants(c => c.ByControlType(ControlType.Button))
+            .FirstOrDefault(b => b.Properties.IsEnabled.ValueOrDefault && b.Patterns.Invoke.IsSupported && AgreeButton().IsMatch(NameOf(b)));
 
-        // Exportify asks for the account's consent until it has agreed once.
-        if (Button(AgreeButton()) is { } agree) return new(NameOf(agree), () => agree.Patterns.Invoke.Pattern.Invoke());
-        // Spotify may offer a code by email first, with the password as the other way in.
-        if (Button(PasswordOption()) is { } usePassword) return new(NameOf(usePassword), () => usePassword.Patterns.Invoke.Pattern.Invoke());
-
-        var username = UsernameField(page);
-        var password = page.FindAllDescendants(c => c.ByControlType(ControlType.Edit)).FirstOrDefault(e => e.Properties.IsPassword.ValueOrDefault);
-        if ((username is null && password is null) || Button(GoOnButton()) is not { } goOn) return null;
-        return new(NameOf(goOn), () =>
-        {
-            username?.Patterns.Value.Pattern.SetValue(credentials.Username);
-            password?.Patterns.Value.Pattern.SetValue(credentials.Password);
-            goOn.Patterns.Invoke.Pattern.Invoke();
-        });
-    }
-
-    private sealed record SignInStep(string Name, Action Act);
-
-    private static AutomationElement? UsernameField(AutomationElement page) =>
+    /// <summary>The email or password field of Spotify's sign-in page, if the page has one.</summary>
+    private static AutomationElement? SignInField(AutomationElement page) =>
         page.FindAllDescendants(c => c.ByControlType(ControlType.Edit)).FirstOrDefault(e =>
-            !e.Properties.IsPassword.ValueOrDefault
-            && (e.Properties.AutomationId.ValueOrDefault == "login-username" || EmailOrUsername().IsMatch(NameOf(e))));
+            e.Properties.IsPassword.ValueOrDefault
+            || e.Properties.AutomationId.ValueOrDefault is "login-username" or "username"
+            || EmailOrUsername().IsMatch(NameOf(e)));
 
     /// <summary>The page in the app's window when it's one of Spotify's, with its address.</summary>
     private WebPage? SpotifyPage(AppUnderTest app)
@@ -349,28 +336,28 @@ public sealed partial class LiveTests
             ]);
     }
 
-    private static async Task CheckIsUpAsync(Uri site, string name, Credentials? credentials, CancellationToken cancellationToken)
+    private static async Task CheckIsUpAsync(Uri site, string name, Session? session, CancellationToken cancellationToken)
     {
         using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         try
         {
             using var response = await client.GetAsync(site, cancellationToken);
             if (!response.IsSuccessStatusCode)
-                throw Inconclusive(credentials, $"{name} was down: {site} answered {(int)response.StatusCode} {response.ReasonPhrase}.");
+                throw Inconclusive(session, $"{name} was down: {site} answered {(int)response.StatusCode} {response.ReasonPhrase}.");
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
         {
-            throw Inconclusive(credentials, $"{name} was down: {site} didn't answer ({exception.Message}).");
+            throw Inconclusive(session, $"{name} was down: {site} didn't answer ({exception.Message}).");
         }
     }
 
     /// <summary>
     /// Ends the test as inconclusive: it couldn't check anything, and the app isn't to blame. The reason never contains
-    /// the credentials.
+    /// the session.
     /// </summary>
-    private static Exception Inconclusive(Credentials? credentials, string reason)
+    private static Exception Inconclusive(Session? session, string reason)
     {
-        Skip.Test($"{TestOutcome.InconclusivePrefix} {credentials?.Hide(reason) ?? reason}");
+        Skip.Test($"{TestOutcome.InconclusivePrefix} {session?.Hide(reason) ?? reason}");
         return new UnreachableException();
     }
 
@@ -378,30 +365,25 @@ public sealed partial class LiveTests
         text is null ? "(nothing)" : text.Length > 300 ? text[..300] + "…" : text;
 
     /// <summary>
-    /// The test account's email address and password, taken out of the environment so that neither the app nor its
-    /// WebView2 inherits them. It's a class rather than a record, so that it never prints them.
+    /// The test account's signed-in Spotify session: the value of Spotify's sp_dc cookie, from the
+    /// <c>SPOTIFY_TEST_SESSION_COOKIE</c> secret. It's taken out of the environment, so that only the app's WebView2 gets
+    /// it, through the test host. It's a class rather than a record, so that it never prints it.
     /// </summary>
-    private sealed class Credentials(string username, string password)
+    private sealed class Session(string cookie)
     {
-        private const string UsernameVariable = "SPOTIFY_TEST_USERNAME";
-        private const string PasswordVariable = "SPOTIFY_TEST_PASSWORD";
+        public const string Variable = "SPOTIFY_TEST_SESSION_COOKIE";
 
-        public string Username { get; } = username;
+        public string Cookie { get; } = cookie;
 
-        public string Password { get; } = password;
-
-        public static Credentials? TakeFromEnvironment()
+        public static Session? TakeFromEnvironment()
         {
-            var username = Environment.GetEnvironmentVariable(UsernameVariable);
-            var password = Environment.GetEnvironmentVariable(PasswordVariable);
-            Environment.SetEnvironmentVariable(UsernameVariable, null);
-            Environment.SetEnvironmentVariable(PasswordVariable, null);
-            return username is { Length: > 0 } && password is { Length: > 0 } ? new(username, password) : null;
+            var cookie = Environment.GetEnvironmentVariable(Variable)?.Trim();
+            Environment.SetEnvironmentVariable(Variable, null);
+            return cookie is { Length: > 0 } ? new(cookie) : null;
         }
 
-        /// <summary>The text with the email address and password blanked out.</summary>
-        public string Hide(string text) =>
-            text.Replace(Username, "***", StringComparison.OrdinalIgnoreCase).Replace(Password, "***", StringComparison.Ordinal);
+        /// <summary>The text with the session blanked out.</summary>
+        public string Hide(string text) => text.Replace(Cookie, "***", StringComparison.Ordinal);
     }
 
     [GeneratedRegex(@"^spotify:track:[0-9A-Za-z]{22}$")]
@@ -428,14 +410,8 @@ public sealed partial class LiveTests
     [GeneratedRegex(@"email|user ?name", RegexOptions.IgnoreCase)]
     private static partial Regex EmailOrUsername();
 
-    [GeneratedRegex(@"^(log ?in|continue|next|sign in)$", RegexOptions.IgnoreCase)]
-    private static partial Regex GoOnButton();
-
     [GeneratedRegex(@"^agree$", RegexOptions.IgnoreCase)]
     private static partial Regex AgreeButton();
-
-    [GeneratedRegex(@"^log ?in with (a )?password$", RegexOptions.IgnoreCase)]
-    private static partial Regex PasswordOption();
 
     [GeneratedRegex(@"not a robot|(verify|prove|confirm) (that )?you('|’| a)re (a )?human", RegexOptions.IgnoreCase)]
     private static partial Regex HumanCheckPrompt();
@@ -444,12 +420,6 @@ public sealed partial class LiveTests
     [GeneratedRegex(@"not a robot|^recaptcha challenge", RegexOptions.IgnoreCase)]
     private static partial Regex RecaptchaChallenge();
 
-    [GeneratedRegex(@"incorrect (username|email)|wrong password|incorrect password", RegexOptions.IgnoreCase)]
-    private static partial Regex WrongPassword();
-
     [GeneratedRegex(@"temporarily (blocked|locked)|account (has been )?(locked|disabled|suspended)|too many (attempts|requests)", RegexOptions.IgnoreCase)]
     private static partial Regex Blocked();
-
-    [GeneratedRegex(@"[0-9]-digit code|enter (the|your) code|code (we|was) sent", RegexOptions.IgnoreCase)]
-    private static partial Regex CodePrompt();
 }
