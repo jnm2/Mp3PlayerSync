@@ -90,6 +90,9 @@ jobs:
           "reason=$message" >> $env:GITHUB_OUTPUT
           $icon = @{ passed = '✅'; inconclusive = '⚠️'; failed = '❌' }[$outcome]
           @("### $icon Live check: $outcome", '', $message) >> $env:GITHUB_STEP_SUMMARY
+          # The jobs below report the outcome, and they only run when this job succeeded. GitHub ends a pwsh step with the
+          # exit code of the last program it ran, which here is the launcher's, so the step has to say it succeeded.
+          exit 0
 
   # One of these fails when the check didn't pass, so the failure email lists a job whose name says what happened.
   broken:
