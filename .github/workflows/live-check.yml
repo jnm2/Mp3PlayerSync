@@ -1,10 +1,12 @@
-# The weekly live check (TEST-4): the app, as released and trimmed, signs in to the Spotify test account on the real
-# exportify.net, and LiveTests (tests\Mp3PlayerSync.EndToEnd) checks that the playlist list and the Liked Songs export
-# still carry every piece of metadata the app needs. Pull requests and pushes never run it: they test against the mock.
+# The weekly live check (TEST-4): the app, as released and trimmed, signs in on the real exportify.net with the Spotify
+# test account's signed-in session, and LiveTests (tests\Mp3PlayerSync.EndToEnd) checks that the playlist list and the
+# Liked Songs export still carry every piece of metadata the app needs. Pull requests and pushes never run it: they test
+# against the mock.
 #
 # A failure email's subject is the workflow's name, and the failed job's name says what happened: either the app no
-# longer works with exportify.net, or the check was inconclusive because Spotify stopped the sign-in (a captcha, a login
-# code, a rejected password) or a site was down. Nothing is uploaded: no screenshots, no WebView2 profile, no logs.
+# longer works with exportify.net, or the check was inconclusive because Spotify stopped the sign-in (its session in
+# SPOTIFY_TEST_SESSION_COOKIE has expired, or a captcha) or a site was down. Nothing is uploaded: no screenshots, no
+# WebView2 profile, no logs.
 name: "Live check: does MP3 Player Sync still work with exportify.net?"
 
 on:
@@ -59,15 +61,15 @@ jobs:
       - name: Build the end-to-end tests
         run: dotnet build tests\Mp3PlayerSync.EndToEnd\Mp3PlayerSync.EndToEnd.csproj -c Release
 
-      # Only this step gets the test account's credentials. The test takes them out of its environment before it
-      # starts the app, and never prints them. The launcher exits with 0 when the check passed, 2 when it was
-      # inconclusive and 1 when it failed. This step passes the outcome on, and fails only when the check didn't run.
+      # Only this step gets the test account's session. The test takes it out of its environment and gives it only to
+      # the app's WebView2, through the test host, and never prints it. The launcher exits with 0 when the check passed,
+      # 2 when it was inconclusive and 1 when it failed. This step passes the outcome on, and fails only when the check
+      # didn't run.
       - name: Live check
         id: check
         shell: pwsh
         env:
-          SPOTIFY_TEST_USERNAME: ${{ secrets.SPOTIFY_TEST_USERNAME }}
-          SPOTIFY_TEST_PASSWORD: ${{ secrets.SPOTIFY_TEST_PASSWORD }}
+          SPOTIFY_TEST_SESSION_COOKIE: ${{ secrets.SPOTIFY_TEST_SESSION_COOKIE }}
         run: |
           $results = "$env:RUNNER_TEMP\TestResults"
           dotnet run --project tests\Mp3PlayerSync.EndToEnd -c Release --no-build -- --only Live --app "$env:RUNNER_TEMP\host\Mp3PlayerSync.E2EHost.exe" --desktop Current --timeout-minutes 25 --results-directory $results

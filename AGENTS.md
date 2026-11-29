@@ -38,9 +38,10 @@ launcher's hidden desktop. Agents never do that, and never run them through `dot
 only the launcher.
 
 The `Live` run (`--only Live`, TEST-4) is the weekly live check on the real exportify.net and Spotify, which
-`.github\workflows\live-check.yml` runs. It's explicit, so it never runs as part of the other runs. Without
-`SPOTIFY_TEST_USERNAME` and `SPOTIFY_TEST_PASSWORD`, it's a dry run that stops at Spotify's sign-in page and reports
-itself as inconclusive. The `ReadmeScreenshots` run, also explicit, regenerates the README's pictures in `docs\images`.
+`.github\workflows\live-check.yml` runs. It's explicit, so it never runs as part of the other runs. It signs in with the
+test account's signed-in session, from `SPOTIFY_TEST_SESSION_COOKIE`. Without it, it's a dry run that stops at
+Spotify's sign-in page and reports itself as inconclusive. The `ReadmeScreenshots` run, also explicit, regenerates the
+README's pictures in `docs\images`.
 
 Agents never pass `--desktop Current` to the launcher on the user's PC: it runs the app on their own desktop, covering
 and taking focus from their windows. It's for CI, or for a person who runs it on purpose.
