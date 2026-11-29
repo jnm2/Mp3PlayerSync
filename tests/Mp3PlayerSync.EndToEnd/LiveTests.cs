@@ -146,8 +146,8 @@ public sealed partial class LiveTests
             if (page is not null && TryRead(() => PageText(page.Document)) is { } text)
             {
                 lastSpotifyText = text;
-                if (page.Url.Host.Equals("challenge.spotify.com", StringComparison.OrdinalIgnoreCase) || Captcha().IsMatch(text))
-                    throw Inconclusive(credentials, $"Spotify asked for a captcha. The page showed: {Snippet(text)}");
+                if (TryRead(() => HumanCheck(page, text)) is { } humanCheck)
+                    throw Inconclusive(credentials, $"Spotify asked for a captcha ({humanCheck}). The page showed: {Snippet(text)}");
                 if (WrongPassword().IsMatch(text))
                     throw Inconclusive(credentials, $"Spotify didn't accept the email address and password. The page showed: {Snippet(text)}");
                 if (Blocked().IsMatch(text))
@@ -227,6 +227,22 @@ public sealed partial class LiveTests
     }
 
     private sealed record WebPage(AutomationElement Document, Uri Url);
+
+    /// <summary>
+    /// What shows that Spotify is asking the account to prove it's a person, or null when nothing does. Spotify's
+    /// ordinary sign-in page always says at the bottom that it's protected by reCAPTCHA, so that word means nothing by
+    /// itself. What counts is Spotify's challenge page, reCAPTCHA's "I'm not a robot" checkbox or picture challenge, or
+    /// a request to show that you're human.
+    /// </summary>
+    private static string? HumanCheck(WebPage page, string text)
+    {
+        if (page.Url.Host.Equals("challenge.spotify.com", StringComparison.OrdinalIgnoreCase)) return "its challenge page";
+        if (HumanCheckPrompt().Match(text) is { Success: true } prompt) return $"\"{prompt.Value}\"";
+        // reCAPTCHA's checkbox and picture challenge are in frames of their own, which have no text of the page's.
+        return page.Document.FindAllDescendants().Select(NameOf).FirstOrDefault(name => RecaptchaChallenge().IsMatch(name)) is { } challenge
+            ? $"reCAPTCHA's \"{challenge}\""
+            : null;
+    }
 
     private static string PageText(AutomationElement page) =>
         string.Join(" ", page.FindAllDescendants(c => c.ByControlType(ControlType.Text)).Select(t => t.Properties.Name.ValueOrDefault).Where(n => !string.IsNullOrWhiteSpace(n)));
@@ -421,8 +437,12 @@ public sealed partial class LiveTests
     [GeneratedRegex(@"^log ?in with (a )?password$", RegexOptions.IgnoreCase)]
     private static partial Regex PasswordOption();
 
-    [GeneratedRegex(@"captcha|not a robot|verify (that )?you('| a)re (a )?human", RegexOptions.IgnoreCase)]
-    private static partial Regex Captcha();
+    [GeneratedRegex(@"not a robot|(verify|prove|confirm) (that )?you('|’| a)re (a )?human", RegexOptions.IgnoreCase)]
+    private static partial Regex HumanCheckPrompt();
+
+    // reCAPTCHA's checkbox, and the frame of its picture challenge, whose name goes on "expires in two minutes"
+    [GeneratedRegex(@"not a robot|^recaptcha challenge", RegexOptions.IgnoreCase)]
+    private static partial Regex RecaptchaChallenge();
 
     [GeneratedRegex(@"incorrect (username|email)|wrong password|incorrect password", RegexOptions.IgnoreCase)]
     private static partial Regex WrongPassword();
